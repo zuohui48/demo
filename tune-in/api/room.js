@@ -24,6 +24,9 @@ async function redisRaw(cmd) {
       const [op, key, val, ...opts] = cmd;
       if (op === "GET") return mem.has(key) ? mem.get(key) : null;
       if (op === "MGET") return [key, val, ...opts].map(k => mem.has(k) ? mem.get(k) : null);
+      if (op === "HSET") { const m = mem.get(key) || new Map(); m.set(val, opts[0]); mem.set(key, m); return 1; }
+      if (op === "HGETALL") { const m = mem.get(key); return m ? [...m].flat() : []; }
+      if (op === "EXPIRE") return 1;
       if (op === "SET") {
         if (opts.includes("NX") && mem.has(key)) return null;
         mem.set(key, val); return "OK";
@@ -96,6 +99,8 @@ const cleanName = n => String(n || "").trim().slice(0, 20);
 const seat = (room, pid) => room.players.findIndex(p => p.pid === pid);
 const psychicSeat = room => room.round % 2;
 
+const party = require("./_party.js")({ redis, httpError, clamp, score, drawCard, cleanName, save, load, claim, TTL, roomKey, checkCode });
+
 function view(room, pid) {
   const you = seat(room, pid);
   const psy = psychicSeat(room);
@@ -114,6 +119,9 @@ function view(room, pid) {
 async function act(b) {
   const pid = String(b.pid || "");
   if (pid.length < 8 || pid.length > 64) throw httpError(400, "Missing player id. Reload the page and try again.");
+
+  if (b.action === "create" && b.mode === "party") return party.create(b, pid);
+  if (b.action === "move" && b.mode === "party") return party.move(b, pid);
 
   if (b.action === "create") {
     const name = cleanName(b.name) || "Player 1";
@@ -138,6 +146,7 @@ async function act(b) {
   }
 
   const room = await load(b.code);
+  if (room.mode === "party") return party.act(room, b, pid);
   const you = seat(room, pid);
 
   if (b.action === "join") {
@@ -200,7 +209,11 @@ module.exports = async (req, res) => {
     let out;
     if (req.method === "GET") {
       const q = new URL(req.url, "http://localhost").searchParams;
-      out = view(await load(q.get("code"), true), q.get("pid") || "");
+      const room = await load(q.get("code"), true);
+      const pid = q.get("pid") || "";
+      out = room.mode === "party"
+        ? party.view(room, pid, room.phase === "guess" ? await party.readGuesses(room) : {})
+        : view(room, pid);
     } else if (req.method === "POST") {
       const b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
       out = await act(b);

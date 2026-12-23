@@ -4,7 +4,10 @@
 2. The **guesser** drags the dial to where they think the clue belongs.
 3. Reveal: bullseye = 4, close = 3, near = 2. Swap roles each round, score as a team.
 
-## Two ways to play
+## Three ways to play
+- **Party game (3–10 players):** everyone on their own phone. Each round one player gives a clue and
+  everyone else guesses at the same time. Points: 4/3/2 by zone, +1 for the closest guess that scored,
+  and the clue-giver earns the average of the guessers' points. Highest total wins.
 - **One phone:** pass the device back and forth. Works by just opening `index.html`.
 - **Online (two phones):** one player creates a room and shares the 4-letter code or link. The other joins.
   Each phone only sees what its player should see. The guesser's needle moves live on the clue-giver's screen.
@@ -13,6 +16,7 @@
 - `index.html`: the game page (both modes)
 - `cards.js`: the spectrum cards, shared by the page and the server
 - `api/room.js`: Vercel serverless function that keeps online rooms in Redis
+- `api/_party.js`: party-mode rules, used by `api/room.js`
 
 ## Hosting on Vercel
 Deploy this folder as a Vercel project, then connect an **Upstash for Redis** store to it

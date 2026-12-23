@@ -89,6 +89,25 @@
   .waiting { animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .45; } }
   @media (prefers-reduced-motion: reduce) { .waiting { animation: none; } .shutter { transition: none; } }
+  .modes { display: grid; gap: 10px; margin-top: 8px; }
+  button.mode { text-align: left; display: grid; gap: 2px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); padding: 14px 16px; }
+  button.mode b { font-size: 1.05rem; }
+  button.mode span { font-weight: 400; color: var(--muted); font-size: .92rem; }
+  button.mode:hover { border-color: var(--accent); }
+  #party.mode { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  #party.mode span { color: inherit; opacity: .85; }
+  button.small { padding: 8px 14px; font-size: .9rem; }
+  .center-row { justify-content: center; }
+  .small-print { font-size: .85rem; margin-top: 8px; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; margin-right: 8px; vertical-align: -1px; }
+  ul.players, ol.board { list-style: none; margin: 8px 0 12px; padding: 0; }
+  ul.players li, ol.board li { display: flex; align-items: center; gap: 8px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+  ul.players li > span:nth-child(2), ol.board .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  ul.results li.psy { color: var(--muted); }
+  .star { color: var(--z3); font-weight: 700; white-space: nowrap; }
+  ol.board .rank { width: 1.8em; text-align: center; font-variant-numeric: tabular-nums; }
+  ol.board b { font-variant-numeric: tabular-nums; }
+  ol.board li.me { font-weight: 700; }
 </style>
 </head>
 <body>
@@ -163,7 +182,7 @@ function setStatus(prefix = "") {
 }
 
 // ---------- Dial rendering ----------
-function dialSVG({ showTarget, showNeedle, interactive, shutter, shutterOpen }) {
+function dialSVG({ showTarget, showNeedle, interactive, shutter, shutterOpen, needles = [] }) {
   const zones = ZONES.map(([o, p]) => {
     const a1 = S.target + o * BAND - BAND / 2, a2 = a1 + BAND;
     const [lx, ly] = pt((a1 + a2) / 2, R - 16);
@@ -187,6 +206,11 @@ function dialSVG({ showTarget, showNeedle, interactive, shutter, shutterOpen }) 
     ${showNeedle ? `
       <line id="needle" x1="${CX}" y1="${CY}" x2="${nx}" y2="${ny}" stroke="var(--needle)" stroke-width="5" stroke-linecap="round"/>
       <circle id="knob" cx="${nx}" cy="${ny}" r="9" fill="var(--needle)"/>` : ""}
+    ${needles.map(n => {
+      const [x, y] = pt(n.deg, R - 6);
+      return `<line x1="${CX}" y1="${CY}" x2="${x}" y2="${y}" stroke="${n.color}" stroke-width="4" stroke-linecap="round" opacity="${n.dim ? .45 : .95}"/>
+        <circle cx="${x}" cy="${y}" r="8" fill="${n.color}" stroke="var(--panel)" stroke-width="2"/>`;
+    }).join("")}
     <circle cx="${CX}" cy="${CY}" r="14" fill="var(--needle)"/>
   </svg>`;
 }
@@ -282,11 +306,12 @@ function screenHome() {
   $status.textContent = "";
   $app.innerHTML = `
     <div class="panel">
-      <h2>A two-player mind-reading game</h2>
-      <p class="muted">One of you secretly sees where a target sits on a spectrum and gives a clue. The other turns the dial to where they think it is. Swap roles every round and score as a team.</p>
-      <div class="row">
-        <button id="online">Play online (two phones)</button>
-        <button class="secondary" id="local">Play on one phone</button>
+      <h2>A mind-reading dial game</h2>
+      <p class="muted">One player secretly sees where a target sits on a spectrum and gives a clue. Everyone else turns the dial to where they think it is.</p>
+      <div class="modes">
+        <button class="mode" id="party"><b>Party game</b><span>3–10 players, each on their own phone. Everyone guesses at once and the closest guess wins.</span></button>
+        <button class="mode" id="online"><b>Two players online</b><span>Two phones, one team. Take turns giving clues and score together.</span></button>
+        <button class="mode" id="local"><b>Play on one phone</b><span>Two players pass one phone back and forth.</span></button>
       </div>
     </div>
     <div class="panel">
@@ -294,11 +319,13 @@ function screenHome() {
       <ol class="rules">
         <li><b>Clue-giver</b> sees the hidden target on the dial and a spectrum like <i>Cold ↔ Hot</i>.</li>
         <li>They give one clue that sits at that spot on the spectrum — e.g. target near “Hot” → <i>“lava”</i>; slightly warm → <i>“bath water”</i>.</li>
-        <li><b>Guesser</b> (who didn't see the target) turns the dial and locks in.</li>
-        <li>Reveal! Bullseye = 4, close = 3, near = 2. Swap roles each round.</li>
+        <li><b>Guessers</b> (who didn't see the target) turn the dial and lock in.</li>
+        <li>Reveal! Bullseye = 4, close = 3, near = 2. A new clue-giver each round.</li>
+        <li><b>Party game:</b> the closest guess also gets +1 (if it scored), and the clue-giver earns the average of everyone's points, so good clues pay off.</li>
       </ol>
     </div>`;
-  document.getElementById("online").onclick = () => screenOnlineStart();
+  document.getElementById("online").onclick = () => screenOnlineStart("", "", "team");
+  document.getElementById("party").onclick = () => screenOnlineStart("", "", "party");
   document.getElementById("local").onclick = screenSetup;
 }
 
@@ -457,28 +484,36 @@ function setRoomInURL(code) {
   try { history.replaceState(null, "", code ? `?room=${code}` : location.pathname); } catch {}
 }
 
-function screenOnlineStart(prefillCode = "", errorMsg = "") {
+function screenOnlineStart(prefillCode = "", errorMsg = "", mode = "team") {
+  const isParty = mode === "party";
   stopPolling();
   $status.textContent = "";
   const name = store.get("tunein-name") || "";
   $app.innerHTML = `
     <div class="panel">
-      <h2>Play online</h2>
-      <p class="muted">Each of you plays on your own phone. One person creates a room and sends the code to the other.</p>
+      <h2>${prefillCode ? "Join a game" : isParty ? "Party game" : "Two players online"}</h2>
+      <p class="muted">${prefillCode ? "Enter your name and tap Join room." : isParty
+        ? "Everyone plays on their own phone. One person creates a room and shares the code with the group."
+        : "Each of you plays on your own phone. One person creates a room and sends the code to the other."}</p>
       ${errorMsg ? `<p class="error" role="alert">${esc(errorMsg)}</p>` : ""}
       <label for="name">Your name</label>
       <input type="text" id="name" maxlength="20" value="${esc(name)}" placeholder="e.g. Sam" autocomplete="nickname">
     </div>
     <div class="panel">
-      <h2>Join a friend's room</h2>
+      <h2>Join a room</h2>
       <label for="code">Room code</label>
       <input type="text" id="code" maxlength="4" value="${esc(prefillCode)}" placeholder="ABCD" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase;letter-spacing:.2em">
       <div class="row"><button id="join">Join room</button></div>
     </div>
     <div class="panel">
-      <h2>…or create a new room</h2>
-      <label for="rounds">Rounds</label>
-      <select id="rounds">${roundOptions()}</select>
+      <h2>…or create a new ${isParty ? "party " : ""}room</h2>
+      ${isParty ? `<label for="turns">Clue turns for each player</label>
+      <select id="turns">
+        <option value="1">1 each (rounds = number of players)</option>
+        <option value="2">2 each</option>
+        <option value="3">3 each</option>
+      </select>` : `<label for="rounds">Rounds</label>
+      <select id="rounds">${roundOptions()}</select>`}
       <div class="row"><button id="create" class="${prefillCode ? "secondary" : ""}">Create room</button><button class="secondary" id="back">Back</button></div>
     </div>`;
   const getName = () => {
@@ -491,7 +526,9 @@ function screenOnlineStart(prefillCode = "", errorMsg = "") {
   document.getElementById("create").onclick = async () => {
     busy(true);
     try {
-      const v = await apiCall("POST", { action: "create", name: getName() || "Player 1", rounds: +document.getElementById("rounds").value });
+      const v = await apiCall("POST", isParty
+        ? { action: "create", mode: "party", name: getName() || "Player 1", turns: +document.getElementById("turns").value }
+        : { action: "create", name: getName() || "Player 1", rounds: +document.getElementById("rounds").value });
       enterRoom(v);
     } catch (e) { busy(false); showError(e); }
   };
@@ -500,7 +537,7 @@ function screenOnlineStart(prefillCode = "", errorMsg = "") {
     if (!/^[A-Z]{4}$/.test(code)) return showError(new Error("Room codes are 4 letters."));
     busy(true);
     O.code = code;
-    try { enterRoom(await apiCall("POST", { action: "join", code, name: getName() || "Player 2" })); }
+    try { enterRoom(await apiCall("POST", { action: "join", code, name: getName() })); }
     catch (e) { busy(false); showError(e); }
   };
 }
@@ -518,6 +555,7 @@ function onView(v) {
   if (!v || (O.view && v.v < O.view.v && v.game === O.view.game)) return; // ignore out-of-date replies
   const prevPhase = O.view && O.view.phase;
   O.view = v;
+  if (v.mode === "party") return onPartyView(v, prevPhase);
   S.players = v.players.length > 1 ? v.players : [v.players[0], "…"];
   S.rounds = v.rounds; S.round = v.round; S.history = v.history;
   S.card = v.card; S.clue = v.clue;
@@ -671,6 +709,275 @@ function renderOnline(prevPhase) {
   }
 }
 
+// =====================================================================
+// Party mode (3–10 players: one clue-giver, everyone else guesses at once)
+// =====================================================================
+const NEEDLE_COLORS = ["#2563eb", "#db2777", "#16a34a", "#7c3aed", "#0d9488", "#c2410c", "#be123c", "#475569", "#4d7c0f", "#0284c7"];
+const colorOf = seat => NEEDLE_COLORS[seat % NEEDLE_COLORS.length];
+const dot = seat => `<i class="dot" style="background:${colorOf(seat)}"></i>`;
+const P = { move: null };   // the needle update currently in flight, if any
+
+function onPartyView(v, prevPhase) {
+  S.card = v.card; S.clue = v.clue; S.round = v.round; S.rounds = v.rounds;
+  if (v.target != null) S.target = v.target;
+  const mine = (v.needles || []).find(n => n.seat === v.you);
+  const who = v.phase === "lobby" ? v.players.map(p => p.name).join("|") : v.players.length;
+  const key = ["party", v.game, v.phase, v.round, v.card && v.card.join("|"), who, !!(mine && mine.locked)].join(":");
+  if (key !== O.key) { O.key = key; renderParty(prevPhase); }
+  else partyLiveUpdate();
+}
+
+function partyStatus(v) {
+  const me = v.players[v.you];
+  $status.innerHTML = `Room <b>${esc(v.code)}</b> · Round ${Math.min(v.round + 1, v.rounds)} / ${v.rounds}<br>Your score: <b>${me ? me.score : 0}</b>`;
+}
+function lockLine(v) {
+  return `<p class="center muted" id="lockcount">${v.lockedCount} of ${v.guessers} locked in</p>`;
+}
+function guesserList(v) {
+  const byseat = Object.fromEntries((v.needles || []).map(n => [n.seat, n]));
+  return `<ul class="players" id="glist">${v.players.map((p, i) => {
+    if (i === v.psychic) return "";
+    const n = byseat[i];
+    const st = n && n.locked ? "✓ locked in" : n ? "moving the dial…" : "waiting…";
+    return `<li>${dot(i)}<span>${esc(p.name)}</span><span class="muted">${st}</span></li>`;
+  }).join("")}</ul>`;
+}
+// Small changes that arrive while the screen stays the same: needles moving, players locking in.
+function partyLiveUpdate() {
+  const v = O.view;
+  partyStatus(v);
+  const lc = document.getElementById("lockcount");
+  if (lc) lc.outerHTML = lockLine(v);
+  if (v.phase === "guess" && v.you === v.psychic) {
+    const box = document.getElementById("dialbox");
+    if (box) box.innerHTML = dialSVG({ showTarget: true, needles: (v.needles || []).map(n => ({ deg: n.deg, color: colorOf(n.seat), dim: !n.locked })) });
+    const gl = document.getElementById("glist");
+    if (gl) gl.outerHTML = guesserList(v);
+  }
+}
+function leaderboardHTML(v, title = "Scores") {
+  const order = v.players.map((p, i) => ({ ...p, seat: i })).sort((a, b) => b.score - a.score);
+  const medal = ["🥇", "🥈", "🥉"];
+  return `<div class="panel"><h2>${title}</h2><ol class="board">${order.map((p, k) => {
+    const rank = order.findIndex(q => q.score === p.score);   // ties share a place
+    return `<li class="${p.seat === v.you ? "me" : ""}"><span class="rank">${medal[rank] || rank + 1}</span>${dot(p.seat)}<span class="nm">${esc(p.name)}${p.seat === v.you ? " (you)" : ""}</span><b>${p.score}</b></li>`;
+  }).join("")}</ol></div>`;
+}
+
+function renderParty(prevPhase) {
+  const v = O.view, me = v.you, psy = v.psychic;
+  const isHost = me === v.host, iAmPsychic = me === psy;
+  const nm = i => esc(v.players[i].name);
+
+  if (me < 0) {
+    $status.textContent = "";
+    $app.innerHTML = `<div class="panel center"><h2>This game has already started</h2><p>Ask the host to start a new room, then join with the new code.</p>
+      <div class="row"><button id="home">Back</button></div></div>`;
+    document.getElementById("home").onclick = () => { setRoomInURL(null); screenOnlineStart("", "", "party"); };
+    stopPolling();
+    return;
+  }
+
+  if (v.phase === "lobby") {
+    $status.innerHTML = `Room <b>${esc(v.code)}</b> · ${v.players.length} joined`;
+    const link = `${location.origin}${location.pathname}?room=${v.code}`;
+    const n = v.players.length, enough = n >= 3;
+    $app.innerHTML = `
+      <div class="panel center">
+        <p class="muted">Room code</p>
+        <div class="code">${esc(v.code)}</div>
+        <p class="link" id="link">${esc(link)}</p>
+        <div class="row"><button class="secondary" id="copy">Copy link</button></div>
+      </div>
+      <div class="panel">
+        <h2>Players (${n}/10)</h2>
+        <ul class="players">${v.players.map((p, i) => `<li>${dot(i)}<span>${esc(p.name)}${i === me ? " (you)" : ""}</span><span class="muted">${i === v.host ? "host" : ""}</span></li>`).join("")}</ul>
+        <p class="muted">Each player gives clues ${v.turns === 1 ? "once" : v.turns + " times"}, so the game will have ${n * v.turns} rounds.</p>
+        ${isHost
+          ? `<div class="row"><button id="start" ${enough ? "" : "disabled"}>Start game</button></div>
+             ${enough ? "" : `<p class="muted waiting">Waiting for at least 3 players…</p>`}`
+          : `<p class="muted waiting">Waiting for ${nm(v.host)} to start the game…</p>`}
+      </div>`;
+    document.getElementById("copy").onclick = async (e) => {
+      try { await navigator.clipboard.writeText(link); e.target.textContent = "Copied!"; }
+      catch { const r = document.createRange(); r.selectNodeContents(document.getElementById("link")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); e.target.textContent = "Press copy on your keyboard"; }
+    };
+    if (isHost) document.getElementById("start").onclick = (e) => { e.target.disabled = true; e.target.textContent = "Starting…"; send({ action: "start", code: v.code }); };
+    return;
+  }
+
+  partyStatus(v);
+
+  if (v.phase === "clue" && iAmPsychic) {
+    $app.innerHTML = `
+      <div class="panel">
+        <p class="muted">Round ${v.round + 1}. You're the clue-giver. Only you can see the target. Everyone else will guess.</p>
+        ${cardHTML()}
+        <div class="dialwrap">${dialSVG({ showTarget: true, showNeedle: false })}</div>
+        ${legend}
+        <label for="clue">Your clue</label>
+        <input type="text" id="clue" maxlength="60" autocomplete="off" placeholder="e.g. a cup of tea">
+        <div class="row">
+          <button id="done">Send clue</button>
+          <button class="secondary" id="reroll">New spectrum</button>
+        </div>
+      </div>`;
+    const done = () => {
+      const clue = document.getElementById("clue").value.trim();
+      if (!clue) return showError(new Error("Type a clue first, so everyone can see it."));
+      document.getElementById("done").disabled = true;
+      send({ action: "clue", code: v.code, clue });
+    };
+    document.getElementById("done").onclick = done;
+    document.getElementById("clue").addEventListener("keydown", e => { if (e.key === "Enter") done(); });
+    document.getElementById("reroll").onclick = (e) => { e.target.disabled = true; send({ action: "reroll", code: v.code }); };
+    return;
+  }
+
+  if (v.phase === "clue") {
+    $app.innerHTML = `
+      <div class="panel">
+        <p class="muted">Round ${v.round + 1}. You're guessing this round.</p>
+        ${cardHTML()}
+        <div class="dialwrap">${dialSVG({ showTarget: false, showNeedle: false, shutter: true })}</div>
+        <p class="center waiting">${dot(psy)}${nm(psy)} is thinking of a clue…</p>
+        ${isHost ? `<div class="row center-row"><button class="secondary small" id="skip">Skip ${nm(psy)}'s turn</button></div>` : ""}
+      </div>`;
+    if (isHost) document.getElementById("skip").onclick = (e) => { e.target.disabled = true; send({ action: "skip", code: v.code, round: v.round }); };
+    return;
+  }
+
+  if (v.phase === "guess" && iAmPsychic) {
+    $app.innerHTML = `
+      <div class="panel">
+        <p class="muted">Round ${v.round + 1}. Your clue is out. Watch everyone's needles move.</p>
+        ${cardHTML()}
+        ${clueHTML()}
+        <div class="dialwrap" id="dialbox">${dialSVG({ showTarget: true, needles: (v.needles || []).map(n => ({ deg: n.deg, color: colorOf(n.seat), dim: !n.locked })) })}</div>
+        ${guesserList(v)}
+        ${lockLine(v)}
+        <div class="row center-row"><button class="secondary" id="reveal">Reveal now</button></div>
+        <p class="muted center small-print">The round ends by itself once everyone has locked in.</p>
+      </div>`;
+    document.getElementById("reveal").onclick = (e) => { e.target.disabled = true; send({ action: "reveal", code: v.code }); };
+    return;
+  }
+
+  if (v.phase === "guess") {
+    const mine = (v.needles || []).find(n => n.seat === me);
+    if (mine && mine.locked) {
+      S.guess = mine.deg;
+      $app.innerHTML = `
+        <div class="panel">
+          <p class="muted">Round ${v.round + 1}. Your guess is locked in.</p>
+          ${cardHTML()}
+          ${clueHTML()}
+          <div class="dialwrap">${dialSVG({ showTarget: false, needles: [{ deg: mine.deg, color: colorOf(me) }] })}</div>
+          <p class="center waiting">Waiting for everyone else…</p>
+          ${lockLine(v)}
+          ${isHost ? `<div class="row center-row"><button class="secondary small" id="reveal">Reveal now</button></div>` : ""}
+        </div>`;
+      if (isHost) document.getElementById("reveal").onclick = (e) => { e.target.disabled = true; send({ action: "reveal", code: v.code }); };
+      return;
+    }
+    S.guess = mine ? mine.deg : 90;
+    $app.innerHTML = `
+      <div class="panel">
+        <p class="muted">Round ${v.round + 1}. Drag the dial to where ${nm(psy)}'s clue belongs. Nobody else sees your needle until the reveal.</p>
+        ${cardHTML()}
+        ${clueHTML()}
+        <div class="dialwrap">${dialSVG({ showTarget: false, showNeedle: true, interactive: true })}</div>
+        <div class="row"><button id="lock">Lock in guess</button></div>
+        ${lockLine(v)}
+      </div>`;
+    // Same approach as two-player mode: at most one needle update in flight, only the latest position.
+    let dirty = false, locked = false;
+    const pushNeedle = async () => {
+      if (P.move || locked) { dirty = true; return; }
+      dirty = false;
+      P.move = apiCall("POST", { action: "move", mode: "party", code: v.code, game: v.game, round: v.round, guess: S.guess }).catch(() => {});
+      await P.move;
+      P.move = null;
+      if (dirty && !locked) setTimeout(pushNeedle, 150);
+    };
+    bindDial(pushNeedle);
+    document.getElementById("lock").onclick = async (e) => {
+      locked = true;
+      e.target.disabled = true; e.target.textContent = "Locking in…";
+      if (P.move) await P.move;          // so a late needle update can't undo the lock
+      send({ action: "lock", code: v.code, guess: S.guess }).then(() => {
+        const btn = document.getElementById("lock");     // still here only if the lock failed
+        if (btn) { btn.disabled = false; btn.textContent = "Lock in guess"; locked = false; }
+      });
+    };
+    return;
+  }
+
+  if (v.phase === "reveal") {
+    const h = v.history[v.history.length - 1];
+    const final = v.round + 1 >= v.rounds;
+    const res = h.results.slice().sort((a, b) => (b.points + b.bonus) - (a.points + a.bonus) || (a.guess == null) - (b.guess == null));
+    const mine = h.results.find(r => r.seat === me);
+    const headline = iAmPsychic ? `+${h.psyPoints}` : `+${mine ? mine.points + mine.bonus : 0}`;
+    const sub = iAmPsychic
+      ? "Your share: the average of everyone's points."
+      : mine && mine.bonus ? "Closest guess! ⭐ " + (RESULT_MSG[mine.points] || "")
+      : mine && mine.guess == null ? "You didn't move your needle this round." : RESULT_MSG[mine ? mine.points : 0];
+    $app.innerHTML = `
+      <div class="panel">
+        ${cardHTML()}
+        ${clueHTML()}
+        <div class="dialwrap">${dialSVG({ showTarget: true, shutter: true, needles: h.results.filter(r => r.guess != null).map(r => ({ deg: r.guess, color: colorOf(r.seat) })) })}</div>
+        ${legend}
+        <div id="result" style="opacity:0;transition:opacity .4s">
+          <div class="big">${headline}</div>
+          <p class="center">${sub}</p>
+          <ul class="players results">
+            ${res.map(r => `<li>${dot(r.seat)}<span>${nm(r.seat)}${r.seat === me ? " (you)" : ""}</span>
+              <span>${r.guess == null ? '<span class="muted">no guess</span>' : `${r.points} pts${r.bonus ? ' <span class="star">⭐ closest +1</span>' : ""}`}</span></li>`).join("")}
+            <li class="psy">${dot(h.psychic)}<span>${nm(h.psychic)} (clue-giver)</span><span>${h.psyPoints} pts</span></li>
+          </ul>
+          <div class="row center-row"><button id="next">${final ? "See final results" : "Next round"}</button></div>
+        </div>
+      </div>
+      ${leaderboardHTML(v)}`;
+    if (prevPhase === "guess") playReveal();
+    else { document.getElementById("shutter").classList.add("open"); document.getElementById("result").style.opacity = 1; }
+    document.getElementById("next").onclick = (e) => { e.target.disabled = true; e.target.textContent = "Loading…"; send({ action: "next", code: v.code, round: v.round }); };
+    return;
+  }
+
+  if (v.phase === "end") {
+    $status.innerHTML = `Room <b>${esc(v.code)}</b> · game over`;
+    const top = Math.max(...v.players.map(p => p.score));
+    const winners = v.players.map((p, i) => ({ ...p, seat: i })).filter(p => p.score === top);
+    const wonByMe = winners.some(w => w.seat === me);
+    $app.innerHTML = `
+      <div class="panel center">
+        <p class="muted">${winners.length > 1 ? "It's a tie!" : "Winner"}</p>
+        <div class="big">🏆 ${winners.map(w => esc(w.name)).join(" & ")}</div>
+        <p>${top} points${wonByMe ? " · that's you! 🎉" : ""}</p>
+        <div class="row center-row"><button id="again">Play again</button><button class="secondary" id="leave">Leave room</button></div>
+      </div>
+      ${leaderboardHTML(v, "Final scores")}
+      <div class="panel">
+        <h2>Round by round</h2>
+        <div style="overflow-x:auto">
+        <table>
+          <tr><th>#</th><th>Clue-giver</th><th>Spectrum</th><th>Clue</th><th>Closest</th></tr>
+          ${v.history.map((h, i) => {
+            const best = h.results.filter(r => r.bonus).map(r => nm(r.seat)).join(", ") || '<span class="muted">nobody</span>';
+            return `<tr><td>${i + 1}</td><td>${nm(h.psychic)}</td><td>${esc(h.card[0])} ↔ ${esc(h.card[1])}</td><td>${h.clue ? esc(h.clue) : '<span class="muted">(none)</span>'}</td><td>${best}</td></tr>`;
+          }).join("")}
+        </table>
+        </div>
+      </div>`;
+    document.getElementById("again").onclick = (e) => { e.target.disabled = true; send({ action: "again", code: v.code, game: v.game }); };
+    document.getElementById("leave").onclick = () => { stopPolling(); O.code = null; setRoomInURL(null); screenHome(); };
+  }
+}
+
 // ---------- Start ----------
 (async function boot() {
   const code = (new URLSearchParams(location.search).get("room") || "").toUpperCase();
@@ -679,7 +986,8 @@ function renderOnline(prevPhase) {
   try {
     const v = await apiCall("GET");
     if (v.you >= 0) return enterRoom(v);                 // coming back to a game you're in
-    if (v.players.length >= 2) return screenOnlineStart("", `Room ${code} already has two players.`);
+    if (v.mode === "party" && v.phase !== "lobby") return screenOnlineStart("", `The game in room ${code} has already started.`, "party");
+    if (v.mode !== "party" && v.players.length >= 2) return screenOnlineStart("", `Room ${code} already has two players.`);
     screenOnlineStart(code);
   } catch (e) {
     screenOnlineStart(code, e.message);
